@@ -4,6 +4,6 @@
   "version": "1.0.0",
   "minAppVersion": "1.0.0",
   "description": "Display a minimal, interactive color legend for Graph View with custom labels, hover previews, click-to-highlight filtering, and concentric rings for multi-group nodes.",
-  "author": "Your Name",
+  "author": "G. J. Sidon",
   "isDesktopOnly": false
 }
