@@ -1,0 +1,9 @@
+{
+  "id": "legend-for-graph",
+  "name": "Legend For Graph",
+  "version": "1.0.0",
+  "minAppVersion": "1.0.0",
+  "description": "Display a minimal, interactive color legend for Graph View with custom labels, hover previews, click-to-highlight filtering, and concentric rings for multi-group nodes.",
+  "author": "Your Name",
+  "isDesktopOnly": false
+}
