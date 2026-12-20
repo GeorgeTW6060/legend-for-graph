@@ -87,7 +87,7 @@
 }
 
 .cgl-edit:hover {
-  opacity: 1 !important;
+  opacity: 1;
   color: var(--text-normal);
 }
 
