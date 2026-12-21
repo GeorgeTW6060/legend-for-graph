@@ -7,6 +7,10 @@
   z-index: 1;
 }
 
+.cgl-view-content .graph-controls {
+  z-index: 5;
+}
+
 .cgl-legend {
   position: absolute;
   z-index: 10;

@@ -179,7 +179,7 @@ function getNodeScreenPos(node, renderer) {
   };
 }
 
-function drawHighlightedLabel(ctx, node, pos, textColor, fontFamily) {
+function drawHighlightedLabel(ctx, node, pos, textColor, fontFamily, bgSolid) {
   const label =
     node.text?.text ||
     (typeof node.getDisplayText === "function"
@@ -188,17 +188,37 @@ function drawHighlightedLabel(ctx, node, pos, textColor, fontFamily) {
   if (!label) return;
 
   ctx.save();
-  ctx.fillStyle = textColor;
   ctx.textAlign = "center";
+  ctx.lineJoin = "round";
+  ctx.miterLimit = 2;
+
+  const drawText = (x, y) => {
+    if (bgSolid) {
+      ctx.strokeStyle = bgSolid;
+      ctx.lineWidth = 3;
+      ctx.strokeText(label, x, y);
+    }
+    ctx.fillStyle = textColor;
+    ctx.fillText(label, x, y);
+  };
 
   if (node.text && node.text.visible && typeof node.text.getBounds === "function") {
     try {
       const b = node.text.getBounds();
       if (b && b.width > 0 && b.height > 4 && b.height < 60) {
-        const fontSize = Math.max(10, Math.min(20, Math.round(b.height * 0.78)));
+        const styleSize = parseFloat(node.text.style?.fontSize);
+        const scaleA =
+          typeof node.text.worldTransform?.a === "number" &&
+          node.text.worldTransform.a > 0
+            ? node.text.worldTransform.a
+            : 1;
+        const fontSize =
+          Number.isFinite(styleSize) && styleSize > 0
+            ? Math.max(10, Math.min(24, styleSize * scaleA))
+            : Math.max(10, Math.min(20, Math.round(b.height * 0.82)));
         ctx.font = `${fontSize}px ${fontFamily}`;
         ctx.textBaseline = "middle";
-        ctx.fillText(label, b.x + b.width / 2, b.y + b.height / 2);
+        drawText(b.x + b.width / 2, b.y + b.height / 2);
         ctx.restore();
         return;
       }
@@ -209,7 +229,7 @@ function drawHighlightedLabel(ctx, node, pos, textColor, fontFamily) {
 
   ctx.font = `12px ${fontFamily}`;
   ctx.textBaseline = "top";
-  ctx.fillText(label, pos.x, pos.y + pos.r + 6);
+  drawText(pos.x, pos.y + pos.r + 6);
   ctx.restore();
 }
 
@@ -374,8 +394,58 @@ module.exports = class LegendForGraphPlugin extends Plugin {
   cleanupViewState(state) {
     if (state.rafId) cancelAnimationFrame(state.rafId);
     if (state.observer) state.observer.disconnect();
+    if (state.layoutObserver) state.layoutObserver.disconnect();
+    if (state.resizeObserver) state.resizeObserver.disconnect();
     if (state.overlay) state.overlay.remove();
     if (state.legendEl) state.legendEl.remove();
+    if (state.container) state.container.classList.remove("cgl-view-content");
+  }
+
+  updateLegendPosition(state) {
+    const { container, legendEl } = state;
+    const pos = this.data.settings.position;
+
+    if (pos !== "top-right" && pos !== "bottom-right") {
+      legendEl.style.right = "";
+      legendEl.style.maxWidth = "";
+      return;
+    }
+
+    const cRect = container.getBoundingClientRect();
+    if (cRect.width <= 0) return;
+
+    const controls = state.view.containerEl.querySelector(".graph-controls");
+    let rightPx = pos === "top-right" ? 52 : 16;
+
+    if (controls) {
+      const gRect = controls.getBoundingClientRect();
+      const isCollapsed =
+        controls.classList.contains("is-close") ||
+        (gRect.width < 80 && gRect.height < 80);
+
+      if (!isCollapsed && gRect.width > 0) {
+        const panelFromRight = Math.max(0, cRect.right - gRect.left);
+        const legendRect = legendEl.getBoundingClientRect();
+        const legendH = legendRect.height > 0 ? legendRect.height : 40;
+        const overlapsVertically =
+          pos === "top-right"
+            ? gRect.top < cRect.top + 48 + legendH
+            : gRect.bottom > cRect.bottom - 16 - legendH;
+
+        if (overlapsVertically) {
+          rightPx = Math.round(panelFromRight + 12);
+        }
+      }
+    }
+
+    const availableWidth = Math.floor(cRect.width - rightPx - 16);
+    if (availableWidth > 80) {
+      legendEl.style.right = `${rightPx}px`;
+      legendEl.style.maxWidth = `${Math.min(240, availableWidth)}px`;
+    } else {
+      legendEl.style.right = pos === "top-right" ? "52px" : "16px";
+      legendEl.style.maxWidth = "";
+    }
   }
 
   attachToGraphs() {
@@ -399,7 +469,22 @@ module.exports = class LegendForGraphPlugin extends Plugin {
 
       let state = this.viewStates.get(view);
       if (!state) {
-        const overlay = container.createEl("canvas", { cls: "cgl-overlay" });
+        container.classList.add("cgl-view-content");
+
+        const controls = view.containerEl.querySelector(".graph-controls");
+        let insertBeforeEl = controls;
+        while (insertBeforeEl && insertBeforeEl.parentElement !== container) {
+          insertBeforeEl = insertBeforeEl.parentElement;
+        }
+
+        const overlay = document.createElement("canvas");
+        overlay.className = "cgl-overlay";
+        if (insertBeforeEl) {
+          container.insertBefore(overlay, insertBeforeEl);
+        } else {
+          container.appendChild(overlay);
+        }
+
         const legendEl = container.createDiv({
           cls: `cgl-legend cgl-pos-${this.data.settings.position}`,
         });
@@ -418,6 +503,8 @@ module.exports = class LegendForGraphPlugin extends Plugin {
           groups: [],
           nodeMatches: new Map(),
           observer: null,
+          layoutObserver: null,
+          resizeObserver: null,
           rafId: null,
           rowEls: new Map(),
         };
@@ -435,7 +522,13 @@ module.exports = class LegendForGraphPlugin extends Plugin {
           state.pointer = null;
         });
 
-        const controls = view.containerEl.querySelector(".graph-controls");
+        if (typeof ResizeObserver === "function") {
+          const resizeObserver = new ResizeObserver(() => this.updateLegendPosition(state));
+          resizeObserver.observe(container);
+          if (controls) resizeObserver.observe(controls);
+          state.resizeObserver = resizeObserver;
+        }
+
         if (controls) {
           let timer;
           const scheduleRender = () => {
@@ -445,10 +538,22 @@ module.exports = class LegendForGraphPlugin extends Plugin {
           this.registerDomEvent(controls, "input", scheduleRender);
           this.registerDomEvent(controls, "change", scheduleRender);
           this.registerDomEvent(controls, "click", scheduleRender);
+          this.registerDomEvent(controls, "transitionend", () =>
+            this.updateLegendPosition(state)
+          );
 
           const observer = new MutationObserver(scheduleRender);
           observer.observe(controls, { childList: true, subtree: true });
           state.observer = observer;
+
+          const layoutObserver = new MutationObserver(() =>
+            this.updateLegendPosition(state)
+          );
+          layoutObserver.observe(controls, {
+            attributes: true,
+            attributeFilter: ["class", "style"],
+          });
+          state.layoutObserver = layoutObserver;
         }
 
         this.startLoop(state);
@@ -780,7 +885,7 @@ module.exports = class LegendForGraphPlugin extends Plugin {
         }
       }
 
-      drawHighlightedLabel(ctx, node, pos, textColor, fontFamily);
+      drawHighlightedLabel(ctx, node, pos, textColor, fontFamily, bgSolid);
     }
   }
 
@@ -896,5 +1001,6 @@ module.exports = class LegendForGraphPlugin extends Plugin {
     });
 
     this.syncLegendHoverHighlights(state);
+    this.updateLegendPosition(state);
   }
 };
