@@ -1,4 +1,14 @@
-const { Plugin, getAllTags } = require("obsidian");
+const { Plugin, PluginSettingTab, Setting, getAllTags, setIcon } = require("obsidian");
+
+const DEFAULT_SETTINGS = {
+  position: "bottom-left",
+  showRings: true,
+  ringGap: 0.14,
+  dimStrength: 0.72,
+  glowIntensity: 1.6,
+  hoverPreview: true,
+  showEditIcon: true,
+};
 
 function rgbIntToHex(rgb) {
   if (typeof rgb !== "number") return "#888888";
@@ -6,6 +16,7 @@ function rgbIntToHex(rgb) {
 }
 
 function lightenHex(hex, amount) {
+  if (amount <= 0) return hex;
   const clean = hex.replace("#", "");
   const r = parseInt(clean.slice(0, 2), 16) || 136;
   const g = parseInt(clean.slice(2, 4), 16) || 136;
@@ -28,6 +39,23 @@ function getOpaqueBgRgb(el) {
     curr = curr.parentElement;
   }
   return [30, 30, 30];
+}
+
+function getConcentricLayout(r, count, gapRatio) {
+  const effectiveGap = r < 2.5 ? 0 : gapRatio;
+  const band = r / (count + (count - 1) * effectiveGap);
+  const gap = band * effectiveGap;
+  const rings = [];
+
+  for (let i = 1; i < count; i++) {
+    const inner = i * (band + gap);
+    rings.push({
+      radius: inner + band / 2,
+      width: band,
+    });
+  }
+
+  return { centerR: band, rings };
 }
 
 function tokenizeQuery(query) {
@@ -147,11 +175,11 @@ function getNodeScreenPos(node, renderer) {
   return {
     x: node.x * scale + panX,
     y: node.y * scale + panY,
-    r: Math.max(2, baseR * scale),
+    r: Math.max(0.5, baseR * scale),
   };
 }
 
-function drawHighlightedLabel(ctx, node, pos, outerR, textColor, fontFamily) {
+function drawHighlightedLabel(ctx, node, pos, textColor, fontFamily) {
   const label =
     node.text?.text ||
     (typeof node.getDisplayText === "function"
@@ -181,14 +209,139 @@ function drawHighlightedLabel(ctx, node, pos, outerR, textColor, fontFamily) {
 
   ctx.font = `12px ${fontFamily}`;
   ctx.textBaseline = "top";
-  ctx.fillText(label, pos.x, pos.y + outerR + 6);
+  ctx.fillText(label, pos.x, pos.y + pos.r + 6);
   ctx.restore();
+}
+
+class LegendForGraphSettingTab extends PluginSettingTab {
+  constructor(app, plugin) {
+    super(app, plugin);
+    this.plugin = plugin;
+  }
+
+  display() {
+    const { containerEl } = this;
+    containerEl.empty();
+
+    const s = this.plugin.data.settings;
+
+    new Setting(containerEl).setName("Appearance").setHeading();
+
+    new Setting(containerEl)
+      .setName("Legend position")
+      .setDesc("Choose which corner of Graph View displays the legend.")
+      .addDropdown((dropdown) =>
+        dropdown
+          .addOption("bottom-left", "Bottom left")
+          .addOption("bottom-right", "Bottom right")
+          .addOption("top-left", "Top left")
+          .addOption("top-right", "Top right")
+          .setValue(s.position)
+          .onChange(async (value) => {
+            s.position = value;
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("Concentric rings for multi-group nodes")
+      .setDesc("Draw nested rings inside nodes that match more than one color group.")
+      .addToggle((toggle) =>
+        toggle.setValue(s.showRings).onChange(async (value) => {
+          s.showRings = value;
+          await this.plugin.saveSettings();
+        })
+      );
+
+    new Setting(containerEl)
+      .setName("Ring gap")
+      .setDesc("Spacing between concentric rings (set to 0 for touching rings).")
+      .addSlider((slider) =>
+        slider
+          .setLimits(0, 0.35, 0.01)
+          .setValue(s.ringGap)
+          .setDynamicTooltip()
+          .onChange(async (value) => {
+            s.ringGap = value;
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("Dim strength")
+      .setDesc("How strongly unrelated nodes fade when filtering from the legend.")
+      .addSlider((slider) =>
+        slider
+          .setLimits(0.3, 0.9, 0.02)
+          .setValue(s.dimStrength)
+          .setDynamicTooltip()
+          .onChange(async (value) => {
+            s.dimStrength = value;
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("Glow intensity")
+      .setDesc("Highlight glow strength on active nodes and rings (set to 0 for no glow).")
+      .addSlider((slider) =>
+        slider
+          .setLimits(0, 2.5, 0.1)
+          .setValue(s.glowIntensity)
+          .setDynamicTooltip()
+          .onChange(async (value) => {
+            s.glowIntensity = value;
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl).setName("Behavior").setHeading();
+
+    new Setting(containerEl)
+      .setName("Hover preview")
+      .setDesc("Temporarily highlight matching nodes when hovering over a legend item.")
+      .addToggle((toggle) =>
+        toggle.setValue(s.hoverPreview).onChange(async (value) => {
+          s.hoverPreview = value;
+          await this.plugin.saveSettings();
+        })
+      );
+
+    new Setting(containerEl)
+      .setName("Show rename icon on hover")
+      .setDesc("Display a pencil button when hovering a legend row. Right-click also renames.")
+      .addToggle((toggle) =>
+        toggle.setValue(s.showEditIcon).onChange(async (value) => {
+          s.showEditIcon = value;
+          await this.plugin.saveSettings();
+        })
+      );
+
+    new Setting(containerEl)
+      .setName("Reset custom labels")
+      .setDesc("Clear all renamed legend labels and restore the original graph queries.")
+      .addButton((button) =>
+        button
+          .setButtonText("Reset labels")
+          .setWarning()
+          .onClick(async () => {
+            this.plugin.data.labels = {};
+            await this.plugin.saveSettings();
+          })
+      );
+  }
 }
 
 module.exports = class LegendForGraphPlugin extends Plugin {
   async onload() {
-    this.data = (await this.loadData()) || { labels: {} };
+    const loaded = (await this.loadData()) || {};
+    this.data = {
+      labels: loaded.labels || {},
+      settings: Object.assign({}, DEFAULT_SETTINGS, loaded.settings || {}),
+    };
     this.viewStates = new Map();
+
+    this.addSettingTab(new LegendForGraphSettingTab(this.app, this));
 
     this.registerEvent(
       this.app.workspace.on("layout-change", () => this.attachToGraphs())
@@ -206,6 +359,16 @@ module.exports = class LegendForGraphPlugin extends Plugin {
     }
     this.viewStates.clear();
     document.querySelectorAll(".cgl-legend, .cgl-overlay").forEach((el) => el.remove());
+  }
+
+  async saveSettings() {
+    await this.saveData(this.data);
+    for (const [, state] of this.viewStates) {
+      if (!this.data.settings.hoverPreview) {
+        state.hoveredQuery = null;
+      }
+      this.renderLegend(state);
+    }
   }
 
   cleanupViewState(state) {
@@ -237,7 +400,9 @@ module.exports = class LegendForGraphPlugin extends Plugin {
       let state = this.viewStates.get(view);
       if (!state) {
         const overlay = container.createEl("canvas", { cls: "cgl-overlay" });
-        const legendEl = container.createDiv({ cls: "cgl-legend" });
+        const legendEl = container.createDiv({
+          cls: `cgl-legend cgl-pos-${this.data.settings.position}`,
+        });
 
         state = {
           view,
@@ -378,6 +543,7 @@ module.exports = class LegendForGraphPlugin extends Plugin {
   drawFrame(state) {
     const { container, overlay, ctx } = state;
     const renderer = state.view?.renderer;
+    const settings = this.data.settings;
 
     const width = container.clientWidth;
     const height = container.clientHeight;
@@ -414,7 +580,7 @@ module.exports = class LegendForGraphPlugin extends Plugin {
         const dx = state.pointer.x - pos.x;
         const dy = state.pointer.y - pos.y;
         const dist = Math.hypot(dx, dy);
-        const hitR = Math.max(pos.r + 6, 12);
+        const hitR = Math.max(pos.r + 4, 8);
         if (dist <= hitR && dist < bestDist) {
           bestDist = dist;
           hoveredNodeId = node.id;
@@ -428,14 +594,21 @@ module.exports = class LegendForGraphPlugin extends Plugin {
       this.syncLegendHoverHighlights(state);
     }
 
+    const previewQuery = settings.hoverPreview ? state.hoveredQuery : null;
     let activeFilterQueries = null;
-    if (state.hoveredQuery) {
-      activeFilterQueries = new Set([state.hoveredQuery]);
-    } else if (state.activeQueries.size > 0) {
-      activeFilterQueries = state.activeQueries;
+    if (state.activeQueries.size > 0 || previewQuery) {
+      activeFilterQueries = new Set(state.activeQueries);
+      if (previewQuery) {
+        activeFilterQueries.add(previewQuery);
+      }
     }
 
     const isLegendFiltered = Boolean(activeFilterQueries);
+    const [bgR, bgG, bgB] = getOpaqueBgRgb(container);
+    const bgSolid = `rgb(${bgR}, ${bgG}, ${bgB})`;
+
+    const glowScale = settings.glowIntensity;
+    const brightenAmount = glowScale > 0 ? Math.min(0.24, 0.08 + glowScale * 0.06) : 0;
 
     const nativeFocusedIds = new Set();
     if (!isLegendFiltered && hoveredNodeId) {
@@ -451,69 +624,99 @@ module.exports = class LegendForGraphPlugin extends Plugin {
       }
     }
 
-    // PASS 1: Draw all concentric rings before the dimming veil
-    for (const node of renderer.nodes) {
-      const matched = state.nodeMatches.get(node.id) || [];
-      if (matched.length <= 1) continue;
+    // PASS 1: Draw multi-group nodes as concentric rings strictly inside pos.r
+    if (settings.showRings) {
+      for (const node of renderer.nodes) {
+        const matched = state.nodeMatches.get(node.id) || [];
+        if (matched.length <= 1) continue;
 
-      const pos = positions.get(node.id);
-      if (!pos) continue;
+        const pos = positions.get(node.id);
+        if (!pos || pos.r <= 0) continue;
 
-      const ringWidth = Math.max(2.2, Math.min(3.4, pos.r * 0.34));
-      const gap = Math.max(1.6, pos.r * 0.24);
+        const layout = getConcentricLayout(pos.r, matched.length, settings.ringGap);
+        let baseAlpha = 1;
+        if (!isLegendFiltered && hoveredNodeId) {
+          baseAlpha = nativeFocusedIds.has(node.id) ? 1 : 0.22;
+        }
 
-      let baseAlpha = 1;
-      if (!isLegendFiltered && hoveredNodeId) {
-        baseAlpha = nativeFocusedIds.has(node.id) ? 1 : 0.22;
-      }
-
-      ctx.save();
-      ctx.globalAlpha = baseAlpha;
-      ctx.lineWidth = ringWidth;
-
-      for (let i = 1; i < matched.length; i++) {
-        const group = matched[i];
-        const ringIndex = i - 1;
-        const ringRadius =
-          pos.r + gap + ringWidth / 2 + ringIndex * (ringWidth + gap);
-
+        ctx.save();
+        ctx.fillStyle = bgSolid;
         ctx.beginPath();
-        ctx.strokeStyle = group.hex;
-        ctx.arc(pos.x, pos.y, ringRadius, 0, Math.PI * 2);
-        ctx.stroke();
+        ctx.arc(pos.x, pos.y, pos.r + 0.5, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.globalAlpha = baseAlpha;
+
+        ctx.fillStyle = matched[0].hex;
+        ctx.beginPath();
+        ctx.arc(pos.x, pos.y, layout.centerR, 0, Math.PI * 2);
+        ctx.fill();
+
+        for (let i = 1; i < matched.length; i++) {
+          const ring = layout.rings[i - 1];
+          ctx.beginPath();
+          ctx.lineWidth = ring.width;
+          ctx.strokeStyle = matched[i].hex;
+          ctx.arc(pos.x, pos.y, ring.radius, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        ctx.restore();
       }
-      ctx.restore();
     }
 
+    // Native hover glow when no legend filter is active
     if (!isLegendFiltered) {
-      if (hoveredNodeId) {
+      if (hoveredNodeId && glowScale > 0) {
         const node = renderer.nodes.find((n) => n.id === hoveredNodeId);
         const pos = node ? positions.get(node.id) : null;
-        if (node && pos) {
+        if (node && pos && pos.r > 0) {
           const matched = state.nodeMatches.get(node.id) || [];
-          const hex = matched.length > 0 ? matched[0].hex : "#cccccc";
+          const glowBlur = Math.min(16, pos.r * glowScale);
 
-          ctx.save();
-          ctx.shadowColor = hex;
-          ctx.shadowBlur = Math.max(10, pos.r * 2);
-          ctx.fillStyle = lightenHex(hex, 0.16);
-          ctx.beginPath();
-          ctx.arc(pos.x, pos.y, pos.r * 1.05, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.restore();
+          if (settings.showRings && matched.length > 1) {
+            const layout = getConcentricLayout(pos.r, matched.length, settings.ringGap);
+            ctx.save();
+            ctx.shadowColor = matched[0].hex;
+            ctx.shadowBlur = glowBlur;
+            ctx.fillStyle = lightenHex(matched[0].hex, brightenAmount);
+            ctx.beginPath();
+            ctx.arc(pos.x, pos.y, layout.centerR, 0, Math.PI * 2);
+            ctx.fill();
+
+            for (let i = 1; i < matched.length; i++) {
+              const ring = layout.rings[i - 1];
+              ctx.shadowColor = matched[i].hex;
+              ctx.shadowBlur = glowBlur;
+              ctx.lineWidth = ring.width;
+              ctx.strokeStyle = lightenHex(matched[i].hex, brightenAmount);
+              ctx.beginPath();
+              ctx.arc(pos.x, pos.y, ring.radius, 0, Math.PI * 2);
+              ctx.stroke();
+            }
+            ctx.restore();
+          } else {
+            const hex = matched.length > 0 ? matched[0].hex : "#cccccc";
+            ctx.save();
+            ctx.shadowColor = hex;
+            ctx.shadowBlur = glowBlur;
+            ctx.fillStyle = lightenHex(hex, brightenAmount);
+            ctx.beginPath();
+            ctx.arc(pos.x, pos.y, pos.r * 1.04, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
+          }
         }
       }
       return;
     }
 
-    // PASS 2: Theme-matched dimming veil over unrelated nodes, links, and rings
-    const [bgR, bgG, bgB] = getOpaqueBgRgb(container);
+    // PASS 2: Theme-matched dimming veil
     ctx.save();
-    ctx.fillStyle = `rgba(${bgR}, ${bgG}, ${bgB}, 0.72)`;
+    ctx.fillStyle = `rgba(${bgR}, ${bgG}, ${bgB}, ${settings.dimStrength})`;
     ctx.fillRect(0, 0, width, height);
     ctx.restore();
 
-    // PASS 3: Redraw only the active glowing center balls and/or active rings
+    // PASS 3: Redraw only active glowing center dots and/or active rings
     const bodyStyle = getComputedStyle(document.body);
     const textColor = bodyStyle.getPropertyValue("--text-normal").trim() || "#dcddde";
     const fontFamily = bodyStyle.fontFamily || "sans-serif";
@@ -526,52 +729,66 @@ module.exports = class LegendForGraphPlugin extends Plugin {
       if (!hasAnyActive) continue;
 
       const pos = positions.get(node.id);
-      if (!pos) continue;
+      if (!pos || pos.r <= 0) continue;
 
-      const ringWidth = Math.max(2.2, Math.min(3.4, pos.r * 0.34));
-      const gap = Math.max(1.6, pos.r * 0.24);
-      const outerR =
-        matched.length > 1
-          ? pos.r + gap + ringWidth + (matched.length - 2) * (ringWidth + gap)
-          : pos.r;
+      const glowBlur = glowScale > 0 ? Math.min(18, pos.r * glowScale * 1.1) : 0;
 
-      const centerGroup = matched[0];
-      if (activeFilterQueries.has(centerGroup.query)) {
+      if (!settings.showRings || matched.length === 1) {
+        const group = matched[0];
         ctx.save();
-        ctx.shadowColor = centerGroup.hex;
-        ctx.shadowBlur = Math.max(11, pos.r * 2.2);
-        ctx.fillStyle = lightenHex(centerGroup.hex, 0.18);
+        if (glowBlur > 0) {
+          ctx.shadowColor = group.hex;
+          ctx.shadowBlur = glowBlur;
+        }
+        ctx.fillStyle = lightenHex(group.hex, brightenAmount);
         ctx.beginPath();
-        ctx.arc(pos.x, pos.y, pos.r * 1.06, 0, Math.PI * 2);
+        ctx.arc(pos.x, pos.y, pos.r * (glowScale > 0 ? 1.04 : 1), 0, Math.PI * 2);
         ctx.fill();
         ctx.restore();
+      } else {
+        const layout = getConcentricLayout(pos.r, matched.length, settings.ringGap);
+
+        if (activeFilterQueries.has(matched[0].query)) {
+          ctx.save();
+          if (glowBlur > 0) {
+            ctx.shadowColor = matched[0].hex;
+            ctx.shadowBlur = glowBlur;
+          }
+          ctx.fillStyle = lightenHex(matched[0].hex, brightenAmount);
+          ctx.beginPath();
+          ctx.arc(pos.x, pos.y, layout.centerR, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+
+        for (let i = 1; i < matched.length; i++) {
+          const group = matched[i];
+          if (!activeFilterQueries.has(group.query)) continue;
+
+          const ring = layout.rings[i - 1];
+          ctx.save();
+          if (glowBlur > 0) {
+            ctx.shadowColor = group.hex;
+            ctx.shadowBlur = glowBlur;
+          }
+          ctx.lineWidth = ring.width * (glowScale > 0 ? 1.06 : 1);
+          ctx.strokeStyle = lightenHex(group.hex, brightenAmount);
+          ctx.beginPath();
+          ctx.arc(pos.x, pos.y, ring.radius, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
       }
 
-      for (let i = 1; i < matched.length; i++) {
-        const group = matched[i];
-        if (!activeFilterQueries.has(group.query)) continue;
-
-        const ringIndex = i - 1;
-        const ringRadius =
-          pos.r + gap + ringWidth / 2 + ringIndex * (ringWidth + gap);
-
-        ctx.save();
-        ctx.shadowColor = group.hex;
-        ctx.shadowBlur = Math.max(10, pos.r * 2.0);
-        ctx.lineWidth = ringWidth * 1.12;
-        ctx.strokeStyle = lightenHex(group.hex, 0.18);
-        ctx.beginPath();
-        ctx.arc(pos.x, pos.y, ringRadius, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.restore();
-      }
-
-      drawHighlightedLabel(ctx, node, pos, outerR, textColor, fontFamily);
+      drawHighlightedLabel(ctx, node, pos, textColor, fontFamily);
     }
   }
 
   renderLegend(state) {
     const { legendEl, groups, activeQueries } = state;
+    const settings = this.data.settings;
+
+    legendEl.className = `cgl-legend cgl-pos-${settings.position}`;
     legendEl.empty();
     state.rowEls.clear();
 
@@ -600,11 +817,14 @@ module.exports = class LegendForGraphPlugin extends Plugin {
 
       const label = row.createSpan({ cls: "cgl-label", text: displayName });
 
-      const editBtn = row.createSpan({
-        cls: "cgl-edit",
-        text: "✎",
-        attr: { title: "Rename" },
-      });
+      let editBtn = null;
+      if (settings.showEditIcon) {
+        editBtn = row.createSpan({
+          cls: "cgl-edit",
+          attr: { "aria-label": "Rename" },
+        });
+        setIcon(editBtn, "pencil");
+      }
 
       const startRename = () => {
         const input = document.createElement("input");
@@ -612,7 +832,10 @@ module.exports = class LegendForGraphPlugin extends Plugin {
         input.className = "cgl-input";
         input.value = displayName;
 
+        let finished = false;
         const commit = async () => {
+          if (finished) return;
+          finished = true;
           const val = input.value.trim();
           if (val && val !== group.query) {
             this.data.labels[group.query] = val;
@@ -625,19 +848,24 @@ module.exports = class LegendForGraphPlugin extends Plugin {
 
         input.addEventListener("keydown", (ev) => {
           if (ev.key === "Enter") commit();
-          if (ev.key === "Escape") this.renderLegend(state);
+          if (ev.key === "Escape") {
+            finished = true;
+            this.renderLegend(state);
+          }
         });
         input.addEventListener("blur", commit);
         input.addEventListener("click", (ev) => ev.stopPropagation());
 
         row.replaceChild(input, label);
-        editBtn.style.display = "none";
+        if (editBtn) editBtn.style.display = "none";
         input.focus();
         input.select();
       };
 
       row.addEventListener("mouseenter", () => {
-        state.hoveredQuery = group.query;
+        if (this.data.settings.hoverPreview) {
+          state.hoveredQuery = group.query;
+        }
       });
       row.addEventListener("mouseleave", () => {
         if (state.hoveredQuery === group.query) {
@@ -658,10 +886,13 @@ module.exports = class LegendForGraphPlugin extends Plugin {
         e.preventDefault();
         startRename();
       });
-      editBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        startRename();
-      });
+
+      if (editBtn) {
+        editBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          startRename();
+        });
+      }
     });
 
     this.syncLegendHoverHighlights(state);
